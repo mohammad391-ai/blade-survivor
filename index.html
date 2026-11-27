@@ -1673,78 +1673,101 @@
 
         async function initCloudDatabase() {
             try {
-                if (typeof __firebase_config === 'undefined' || !__firebase_config) {
-                    isCloudOnline = false;
-                    syncDbBadge();
-                    refreshStatsAndLeaderboardUI();
-                    return;
-                }
-                const firebaseConfig = JSON.parse(__firebase_config);
+                // Firebase Web App configuration for Blade Survivor.
+                const firebaseConfig = {
+                    apiKey: "AIzaSyCQ1jzErdSrgYIMoVfYLDqG5GoNTiLf7cQ",
+                    authDomain: "blade-survivor-9a758.firebaseapp.com",
+                    projectId: "blade-survivor-9a758",
+                    storageBucket: "blade-survivor-9a758.firebasestorage.app",
+                    messagingSenderId: "228479650884",
+                    appId: "1:228479650884:web:3105d3234c0d9e6d6f4011"
+                };
+
                 const app = initializeApp(firebaseConfig);
                 const auth = getAuth(app);
                 db = getFirestore(app);
 
-                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                    const cred = await signInWithCustomToken(auth, __initial_auth_token);
-                    authUser = cred.user;
-                } else {
-                    const cred = await signInAnonymously(auth);
-                    authUser = cred.user;
+                const credential = await signInAnonymously(auth);
+                authUser = credential.user;
+
+                if (!authUser || !authUser.uid) {
+                    throw new Error("Anonymous Firebase authentication did not return a user UID.");
                 }
 
-                if (authUser && authUser.uid) {
-                    playerUid = authUser.uid;
-                    localStorage.setItem(LOCAL_UID_KEY, playerUid);
+                // Use Firebase's persistent anonymous UID as the global player ID.
+                playerUid = authUser.uid;
+                localStorage.setItem(LOCAL_UID_KEY, playerUid);
+
+                const userDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'leaderboard', playerUid);
+                const userSnap = await getDoc(userDocRef);
+
+                if (userSnap.exists()) {
+                    const cloudProfile = userSnap.data();
+                    if (cloudProfile.name && !registeredName) {
+                        registeredName = String(cloudProfile.name).trim();
+                        localStorage.setItem(LOCAL_NAME_KEY, registeredName);
+                        enforceRegistrationGate();
+                    }
+                } else if (registeredName) {
+                    // If the player registered before Firebase finished connecting,
+                    // upload that local profile now instead of losing the registration.
+                    const localRecord = leaderboardRecords.find(r => r.uid === playerUid) || {};
+                    await setDoc(userDocRef, {
+                        uid: playerUid,
+                        name: registeredName,
+                        bestScore: Math.max(0, Math.floor(Number(localRecord.bestScore) || 0)),
+                        bestTime: Math.max(0, Math.floor(Number(localRecord.bestTime) || 0)),
+                        totalKills: Math.max(0, Math.floor(Number(localRecord.totalKills) || 0)),
+                        gamesPlayed: Math.max(0, Math.floor(Number(localRecord.gamesPlayed) || 0)),
+                        heroId: localRecord.heroId || selectedHeroId || 'arash',
+                        diffId: localRecord.diffId || selectedDiffId || 'normal',
+                        updatedAt: Date.now()
+                    }, { merge: true });
                 }
 
                 isCloudOnline = true;
                 syncDbBadge();
 
-                if (authUser) {
-                    const userDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'leaderboard', playerUid);
-                    const snap = await getDoc(userDocRef);
-                    if (snap.exists() && snap.data().name && !registeredName) {
-                        registeredName = snap.data().name.trim();
-                        localStorage.setItem(LOCAL_NAME_KEY, registeredName);
-                        enforceRegistrationGate();
-                    }
-
-                    const colRef = collection(db, 'artifacts', appId, 'public', 'data', 'leaderboard');
-                    onSnapshot(colRef, (snapshot) => {
-                        const cloudList = [];
-                        snapshot.forEach((d) => {
-                            const data = d.data();
-                            if (data && data.name) {
-                                cloudList.push({
-                                    uid: d.id,
-                                    name: data.name,
-                                    bestScore: Number(data.bestScore) || 0,
-                                    bestTime: Number(data.bestTime) || 0,
-                                    totalKills: Number(data.totalKills) || 0,
-                                    gamesPlayed: Number(data.gamesPlayed) || 1,
-                                    heroId: data.heroId || 'arash',
-                                    diffId: data.diffId || 'normal',
-                                    updatedAt: Number(data.updatedAt) || Date.now()
-                                });
-                            }
-                        });
-                        const map = new Map();
-                        loadLocalRecords().forEach(r => map.set(r.uid, r));
-                        cloudList.forEach(r => {
-                            const prev = map.get(r.uid);
-                            if (!prev || r.bestScore >= prev.bestScore) map.set(r.uid, r);
-                        });
-                        leaderboardRecords = Array.from(map.values()).sort((a, b) => b.bestScore - a.bestScore);
-                        saveLocalRecords(leaderboardRecords);
-                        refreshStatsAndLeaderboardUI();
-                    }, (err) => {
-                        console.warn('Firestore snapshot warning:', err);
+                const colRef = collection(db, 'artifacts', appId, 'public', 'data', 'leaderboard');
+                onSnapshot(colRef, (snapshot) => {
+                    const cloudList = [];
+                    snapshot.forEach((d) => {
+                        const data = d.data();
+                        if (data && data.name) {
+                            cloudList.push({
+                                uid: d.id,
+                                name: String(data.name),
+                                bestScore: Math.max(0, Math.floor(Number(data.bestScore) || 0)),
+                                bestTime: Math.max(0, Math.floor(Number(data.bestTime) || 0)),
+                                totalKills: Math.max(0, Math.floor(Number(data.totalKills) || 0)),
+                                gamesPlayed: Math.max(0, Math.floor(Number(data.gamesPlayed) || 0)),
+                                heroId: data.heroId || 'arash',
+                                diffId: data.diffId || 'normal',
+                                updatedAt: Number(data.updatedAt) || Date.now()
+                            });
+                        }
                     });
-                }
+
+                    const map = new Map();
+                    loadLocalRecords().forEach(r => map.set(r.uid, r));
+                    cloudList.forEach(r => {
+                        const previous = map.get(r.uid);
+                        if (!previous || r.bestScore >= previous.bestScore) map.set(r.uid, r);
+                    });
+
+                    leaderboardRecords = Array.from(map.values())
+                        .sort((a, b) => b.bestScore - a.bestScore);
+                    saveLocalRecords(leaderboardRecords);
+                    refreshStatsAndLeaderboardUI();
+                }, (err) => {
+                    console.error("Firestore leaderboard listener error:", err);
+                });
             } catch (err) {
+                console.error("Firebase initialization failed:", err);
                 isCloudOnline = false;
                 syncDbBadge();
             }
+
             refreshStatsAndLeaderboardUI();
         }
 
@@ -1786,16 +1809,18 @@
             const existingIdx = leaderboardRecords.findIndex(r => r.uid === playerUid);
             const prev = existingIdx >= 0 ? leaderboardRecords[existingIdx] : null;
 
-            const newBest = Math.max(prev ? prev.bestScore : 0, matchScore);
+            const safeScore = Math.max(0, Math.floor(Number(matchScore) || 0));
+            const safeKills = Math.max(0, Math.floor(Number(matchKills) || 0));
+            const newBest = Math.max(prev ? prev.bestScore : 0, safeScore);
             const updatedRecord = {
                 uid: playerUid,
                 name: registeredName,
                 bestScore: newBest,
                 bestTime: Math.max(prev ? prev.bestTime : 0, Math.floor(matchTime)),
                 totalKills: (prev ? prev.totalKills : 0) + matchKills,
-                gamesPlayed: (prev ? prev.gamesPlayed : 0) + 1,
+                gamesPlayed: Math.max(0, Math.floor(Number(prev ? prev.gamesPlayed : 0) || 0)) + 1,
                 heroId: heroId,
-                diffId: matchScore >= (prev ? prev.bestScore : 0) ? diffId : (prev.diffId || diffId),
+                diffId: safeScore >= (prev ? prev.bestScore : 0) ? diffId : (prev.diffId || diffId),
                 updatedAt: Date.now()
             };
 
@@ -4730,14 +4755,6 @@
         applyLanguage(currentLang);
         initCloudDatabase();
         requestAnimationFrame(mainLoop);
-    </script> 
-    const firebaseConfig = {
-    apiKey: "AIzaSyCQ1jzErdSrgYIMoVfYLDqG5GoNTiLf7cQ",
-    authDomain: "blade-survivor-9a758.firebaseapp.com",
-    projectId: "blade-survivor-9a758",
-    storageBucket: "blade-survivor-9a758.firebasestorage.app",
-    messagingSenderId: "228479650884",
-    appId: "1:228479650884:web:3105d3234c0d9e6d6f4011"
-  };
+    </script>
 </body>
 </html>
